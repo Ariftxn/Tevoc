@@ -30,6 +30,8 @@ object Td {
     var chatStatus by mutableStateOf("")
     var connected by mutableStateOf(false)
     private var client: Client? = null
+    private val converter = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val ready = HashMap<String, Int>()  // converted file -> duration; converter thread only
     private var pending = 0L
     private lateinit var app: Context
     private val main = Handler(Looper.getMainLooper())
@@ -160,16 +162,30 @@ object Td {
 
     private fun finish(text: String) { sendStatus = text; sending = false; pending = 0 }
 
+    private fun convert(mp3: java.io.File): Pair<java.io.File, Int> {
+        val out = app.cacheDir.resolve("voice-${mp3.name.hashCode()}-${mp3.length()}-${mp3.lastModified()}.ogg")
+        ready[out.path]?.let { if (out.exists()) return out to it }
+        val seconds = encodeVoice(mp3, out)
+        ready[out.path] = seconds
+        return out to seconds
+    }
+
+    /** Converts as soon as an MP3 is picked, so Send only has to upload. */
+    fun prepare(mp3: java.io.File) {
+        converter.execute { runCatching { convert(mp3) } }
+    }
+
     fun sendVoice(chatId: Long, mp3: java.io.File) {
         if (sending || auth != "ready") return
         sending = true
         sendStatus = "Mengonversi…"
-        val out = app.cacheDir.resolve("voice-${System.currentTimeMillis()}.ogg")
-        thread {
-            val result = runCatching { encodeVoice(mp3, out) }
+        val started = System.currentTimeMillis()
+        converter.execute {
+            val result = runCatching { convert(mp3) }
             main.post {
-                result.fold({ seconds ->
-                    sendStatus = "Mengunggah…"
+                result.fold({ (out, seconds) ->
+                    val wait = (System.currentTimeMillis() - started) / 1000.0
+                    sendStatus = "Mengunggah… (konversi $wait dtk)"
                     val note = TdApi.InputVoiceNote(TdApi.InputFileLocal(out.path), seconds, ByteArray(0))
                     val content = TdApi.InputMessageVoiceNote(note, null, null)
                     send(TdApi.SendMessage(chatId, null, null, null, null, content)) {

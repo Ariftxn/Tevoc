@@ -223,7 +223,7 @@ private fun TevocApp(
                         Box {
                             OutlinedButton({ menu = true }, Modifier.fillMaxWidth()) { Text(selected.ifEmpty { "Pilih MP3" }) }
                             DropdownMenu(menu, { menu = false }) {
-                                files.forEach { file -> DropdownMenuItem({ Text(file.name) }, { selected = file.name; menu = false }) }
+                                files.forEach { file -> DropdownMenuItem({ Text(file.name) }, { selected = file.name; menu = false; Td.prepare(file) }) }
                                 if (files.isEmpty()) DropdownMenuItem({ Text("Belum ada MP3") }, { menu = false })
                             }
                         }
