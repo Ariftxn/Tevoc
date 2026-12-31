@@ -1,0 +1,29 @@
+name: Build TDLib
+on:
+  workflow_dispatch:
+jobs:
+  tdlib:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      TD_COMMIT: c8828d50f5eac2fc7089ce1089d7ce9095c61b5e
+    steps:
+      - name: Build with the official TDLib Dockerfile
+        run: |
+          docker build --build-arg COMMIT_HASH=$TD_COMMIT --output out \
+            "https://github.com/tdlib/td.git#$TD_COMMIT:example/android"
+      - name: Unpack
+        run: |
+          ZIP=$(find out -name tdlib.zip | head -n 1)
+          test -n "$ZIP"
+          unzip -q "$ZIP" -d unpacked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tdlib-full
+          path: unpacked/tdlib
+          retention-days: 90
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tdlib-java
+          path: unpacked/tdlib/java/org/drinkless
+          retention-days: 90
