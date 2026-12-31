@@ -24,6 +24,11 @@ object Td {
     var sending by mutableStateOf(false)
     val titles = mutableStateMapOf<Long, String>()
     val order = mutableStateMapOf<Long, Long>()
+    val archive = mutableStateMapOf<Long, Long>()
+    val previews = mutableStateMapOf<Long, String>()
+    val unread = mutableStateMapOf<Long, Int>()
+    var chatStatus by mutableStateOf("")
+    var connected by mutableStateOf(false)
     private var client: Client? = null
     private var pending = 0L
     private lateinit var app: Context
@@ -82,13 +87,43 @@ object Td {
             id, hash, "id", Build.MODEL, Build.VERSION.RELEASE, "0.1.0"))
     }
 
-    fun loadChats() = send(TdApi.LoadChats(TdApi.ChatListMain(), 100)) {
-        // 404 means every chat is already loaded
-        if (it is TdApi.Error && it.code == 404) error = ""
+    /** Loads every page of the main and archived lists; TDLib answers 404 when a list is complete. */
+    fun loadChats() {
+        chatStatus = "Memuat chat…"
+        load(TdApi.ChatListMain()) { load(TdApi.ChatListArchive()) { chatStatus = "Semua chat sudah dimuat" } }
+    }
+
+    private fun load(list: TdApi.ChatList, done: () -> Unit) {
+        send(TdApi.LoadChats(list, 100)) {
+            if (it !is TdApi.Error) load(list, done)
+            else if (it.code == 404) { error = ""; done() }
+            else chatStatus = "Gagal memuat chat"
+        }
+    }
+
+    fun foreground(active: Boolean) {
+        val c = client ?: return
+        c.send(TdApi.SetOption("online", TdApi.OptionValueBoolean(active))) {}
+        // Makes TDLib reopen connections that died while the app was in the background
+        if (active) c.send(TdApi.SetNetworkType(TdApi.NetworkTypeWiFi())) {}
+    }
+
+    private fun last(id: Long, m: TdApi.Message?) {
+        if (m == null) { previews.remove(id); return }
+        previews[id] = when (val content = m.content) {
+            is TdApi.MessageText -> content.text.text.take(80)
+            is TdApi.MessagePhoto -> "📷 Foto"
+            is TdApi.MessageVoiceNote -> "🎤 Voice"
+            is TdApi.MessageVideo -> "Video"
+            is TdApi.MessageSticker -> "Stiker"
+            is TdApi.MessageDocument -> "Dokumen"
+            else -> "Pesan"
+        }
     }
 
     private fun position(id: Long, p: TdApi.ChatPosition) {
         if (p.list is TdApi.ChatListMain) order[id] = p.order
+        if (p.list is TdApi.ChatListArchive) archive[id] = p.order
     }
 
     private fun handle(u: TdApi.Object) {
@@ -98,19 +133,26 @@ object Td {
                 is TdApi.AuthorizationStateWaitPhoneNumber -> auth = "phone"
                 is TdApi.AuthorizationStateWaitCode -> auth = "otp"
                 is TdApi.AuthorizationStateWaitPassword -> auth = "2fa"
-                is TdApi.AuthorizationStateReady -> { auth = "ready"; loadChats() }
+                is TdApi.AuthorizationStateReady -> { auth = "ready"; foreground(true); loadChats() }
                 is TdApi.AuthorizationStateClosed -> {
-                    client = null; auth = "init"; titles.clear(); order.clear(); start(app)
+                    client = null; auth = "init"; titles.clear(); order.clear(); archive.clear(); previews.clear(); unread.clear(); start(app)
                 }
                 else -> error = "Akun meminta langkah login yang belum didukung Tevoc."
             }
             is TdApi.UpdateNewChat -> {
                 titles[u.chat.id] = u.chat.title
                 u.chat.positions.forEach { position(u.chat.id, it) }
+                last(u.chat.id, u.chat.lastMessage)
+                unread[u.chat.id] = u.chat.unreadCount
             }
             is TdApi.UpdateChatTitle -> titles[u.chatId] = u.title
             is TdApi.UpdateChatPosition -> position(u.chatId, u.position)
-            is TdApi.UpdateChatLastMessage -> u.positions.forEach { position(u.chatId, it) }
+            is TdApi.UpdateChatLastMessage -> {
+                last(u.chatId, u.lastMessage)
+                u.positions.forEach { position(u.chatId, it) }
+            }
+            is TdApi.UpdateChatReadInbox -> unread[u.chatId] = u.unreadCount
+            is TdApi.UpdateConnectionState -> connected = u.state is TdApi.ConnectionStateReady
             is TdApi.UpdateMessageSendSucceeded -> if (u.oldMessageId == pending) finish("Terkirim ✓")
             is TdApi.UpdateMessageSendFailed -> if (u.oldMessageId == pending) finish("Gagal: ${u.error.message}")
         }

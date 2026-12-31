@@ -68,6 +68,12 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumes++
+        Td.foreground(true)
+    }
+
+    override fun onPause() {
+        Td.foreground(false)
+        super.onPause()
     }
 }
 
@@ -194,13 +200,22 @@ private fun TevocApp(
                             Action("Login Telegram") { go("api"); if (Td.auth == "phone") go("phone") }
                         } else {
                             Field("Cari chat", search) { search = it }
-                            Td.order.entries.filter { it.value != 0L }.sortedByDescending { it.value }
+                            Text(if (Td.connected) Td.chatStatus else "Menghubungkan…", style = MaterialTheme.typography.bodySmall)
+                            val main = Td.order.entries.filter { it.value != 0L }.sortedByDescending { it.value }
+                            val archived = Td.archive.entries.filter { it.value != 0L }.sortedByDescending { it.value }
+                            (main + archived)
                                 .map { it.key to (Td.titles[it.key] ?: "") }
                                 .filter { it.second.contains(search, ignoreCase = true) }
                                 .forEach { (id, title) ->
-                                    TextButton({ chatId = id; Td.sendStatus = ""; go("voice") }, Modifier.fillMaxWidth()) { Text(title, Modifier.fillMaxWidth()) }
+                                    TextButton({ chatId = id; Td.sendStatus = ""; go("voice") }, Modifier.fillMaxWidth()) {
+                                        Column(Modifier.fillMaxWidth()) {
+                                            val count = Td.unread[id] ?: 0
+                                            Text(if (count > 0) "$title  ($count)" else title, fontWeight = FontWeight.Bold)
+                                            Note((if (Td.archive[id]?.let { it != 0L } == true) "[Arsip] " else "") + (Td.previews[id] ?: ""))
+                                        }
+                                    }
                                 }
-                            OutlinedButton({ Td.loadChats() }, Modifier.fillMaxWidth()) { Text("Muat chat lagi") }
+                            OutlinedButton({ Td.loadChats() }, Modifier.fillMaxWidth()) { Text("Muat ulang chat") }
                         }
                     }
                     "voice" -> {
