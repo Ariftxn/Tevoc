@@ -31,8 +31,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.tevoc.app.storage.TevocStorage
+import org.drinkless.tdlib.TdApi
 import kotlinx.coroutines.delay
 
 private val Blue = Color(0xFF229ED9)
@@ -43,6 +45,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        Td.start(this)
         val storage = TevocStorage(this)
         val prefs = getSharedPreferences("tevoc", Context.MODE_PRIVATE)
         setContent {
@@ -96,6 +99,16 @@ private fun TevocApp(
     var code by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var search by rememberSaveable { mutableStateOf("") }
+    var chatId by rememberSaveable { mutableLongStateOf(0L) }
+    val context = LocalContext.current
+    LaunchedEffect(Td.auth, page) {
+        if (Td.auth == "otp" && page == "phone") go("otp")
+        if (Td.auth == "2fa" && (page == "phone" || page == "otp")) go("2fa")
+        if (Td.auth == "ready" && page in listOf("phone", "otp", "2fa")) {
+            code = ""; password = ""
+            path = if (setupDone) "home" else "home/storage"
+        }
+    }
     var selected by rememberSaveable { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
     var status by remember(page) { mutableStateOf("") }
@@ -145,24 +158,22 @@ private fun TevocApp(
                         Text("Ambil API ID dan API Hash di my.telegram.org.")
                         Field("API ID", apiId, KeyboardType.Number) { apiId = it.filter(Char::isDigit) }
                         Field("API Hash", apiHash, KeyboardType.Password) { apiHash = it.trim() }
-                        Action("Lanjut", apiId.isNotEmpty() && apiHash.isNotEmpty()) { go("phone") }
-                        Note("Belum disimpan. Test Connection aktif setelah TDLib terpasang.")
+                        Action("Lanjut", apiId.isNotEmpty() && apiHash.isNotEmpty()) { Td.saveApi(context, apiId, apiHash); go("phone") }
+                        Note("Disimpan terenkripsi di HP ini.")
                     }
                     "phone" -> {
                         Field("Nomor dengan kode negara (+62…)", phone, KeyboardType.Phone) { phone = it }
-                        Action("Minta kode OTP", false) {}
-                        Note("Login belum aktif (TDLib belum terpasang).")
-                        TextButton({ go("storage") }) { Text("Lanjut ke setup folder tanpa login") }
+                        Action("Minta kode OTP", Td.auth == "phone" && phone.length > 7) { Td.send(TdApi.SetAuthenticationPhoneNumber(phone.trim(), null)) }
+                        if (Td.auth == "init" || Td.auth == "params") Note("Menghubungkan… Jika tidak berubah, periksa API ID/Hash.")
+                        TextButton({ go("api") }) { Text("Ubah API ID/Hash") }
                     }
                     "otp" -> {
                         Field("Kode dari Telegram", code, KeyboardType.Number) { code = it }
-                        Action("Verifikasi", false) {}
-                        Note("Pratinjau: aktif pada Phase 6.")
+                        Action("Verifikasi", Td.auth == "otp" && code.isNotEmpty()) { Td.send(TdApi.CheckAuthenticationCode(code.trim())) }
                     }
                     "2fa" -> {
                         Field("Password 2FA", password, KeyboardType.Password) { password = it }
-                        Action("Masuk", false) {}
-                        Note("Pratinjau: aktif pada Phase 6.")
+                        Action("Masuk", Td.auth == "2fa" && password.isNotEmpty()) { Td.send(TdApi.CheckAuthenticationPassword(password)) }
                     }
                     "storage" -> {
                         Text("/storage/emulated/0/Tevoc/", fontWeight = FontWeight.SemiBold)
@@ -178,17 +189,22 @@ private fun TevocApp(
                         Action("Buka beranda") { path = "home" }
                     }
                     "home" -> {
-                        Field("Cari chat", search) { search = it }
-                        Text("Belum ada chat", style = MaterialTheme.typography.titleMedium)
-                        Note("Daftar personal, grup, dan channel muncul setelah login Telegram tersedia.")
-                        Action("Voice Sender") { go("voice") }
-                    }
-                    "chat" -> {
-                        Text("Belum ada chat dipilih.")
-                        Action("Kirim voice") { go("voice") }
+                        if (Td.auth != "ready") {
+                            Text("Belum login.")
+                            Action("Login Telegram") { go("api"); if (Td.auth == "phone") go("phone") }
+                        } else {
+                            Field("Cari chat", search) { search = it }
+                            Td.order.entries.filter { it.value != 0L }.sortedByDescending { it.value }
+                                .map { it.key to (Td.titles[it.key] ?: "") }
+                                .filter { it.second.contains(search, ignoreCase = true) }
+                                .forEach { (id, title) ->
+                                    TextButton({ chatId = id; Td.sendStatus = ""; go("voice") }, Modifier.fillMaxWidth()) { Text(title, Modifier.fillMaxWidth()) }
+                                }
+                            OutlinedButton({ Td.loadChats() }, Modifier.fillMaxWidth()) { Text("Muat chat lagi") }
+                        }
                     }
                     "voice" -> {
-                        Text("Penerima: belum tersedia (perlu login).")
+                        Text("Penerima: ${Td.titles[chatId] ?: "-"}", fontWeight = FontWeight.Bold)
                         Box {
                             OutlinedButton({ menu = true }, Modifier.fillMaxWidth()) { Text(selected.ifEmpty { "Pilih MP3" }) }
                             DropdownMenu(menu, { menu = false }) {
@@ -197,21 +213,23 @@ private fun TevocApp(
                             }
                         }
                         OutlinedButton({ picker.launch(arrayOf("audio/mpeg")) }, Modifier.fillMaxWidth()) { Text("Impor MP3") }
-                        Action("Send Voice", false) {}
+                        Action("Send Voice", Td.auth == "ready" && !Td.sending && files.any { it.name == selected }) {
+                            files.firstOrNull { it.name == selected }?.let { Td.sendVoice(chatId, it) }
+                        }
+                        Text(Td.sendStatus)
                     }
                     "settings" -> {
                         TextButton({ go("storage") }) { Text("Penyimpanan") }
                         TextButton({ go("api") }) { Text("Konfigurasi API") }
                         TextButton({ go("about") }) { Text("Tentang Tevoc") }
-                        HorizontalDivider()
-                        Note("Pratinjau halaman yang belum aktif")
-                        listOf("otp", "2fa", "chat").forEach { name -> TextButton({ go(name) }) { Text(titles.getValue(name)) } }
+                        if (Td.auth == "ready") TextButton({ Td.send(TdApi.LogOut()); path = "welcome" }) { Text("Logout") }
                     }
                     "about" -> {
                         Text("Tevoc 0.1.0", style = MaterialTheme.typography.headlineSmall)
                         Text("Klien tidak resmi yang memakai API Telegram. Lisensi MIT.")
                     }
                 }
+                if (Td.error.isNotEmpty()) Text(Td.error, color = MaterialTheme.colorScheme.error)
                 if (status.isNotEmpty()) Text(status, color = Blue)
             }
         }
